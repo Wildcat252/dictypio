@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import shutil
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Dict, Optional, Tuple
 from sqlalchemy import or_
@@ -685,4 +686,175 @@ class YouTubeProcessor(SubtitleParserMixin, SentenceSegmenterMixin):
             'duration': video.duration,
             'sentence_count': len(sentences),
             'message': 'Video processed successfully'
+        }
+
+    @staticmethod
+    def _probe_audio_duration(path: str) -> Optional[float]:
+        """Return audio duration in seconds using ffprobe, or None if unavailable."""
+        ffprobe = shutil.which("ffprobe")
+        if not ffprobe or not os.path.isfile(path):
+            return None
+        try:
+            res = subprocess.run(
+                [
+                    ffprobe,
+                    "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                val = float(res.stdout.strip())
+                return val if val > 0 else None
+        except Exception:
+            return None
+        return None
+
+    def _normalize_uploaded_audio(
+        self, source_path: str, original_filename: str, upload_id: str, safe_title: str
+    ) -> str:
+        """Convert/repackage uploaded audio into a seekable M4A in audio_dir.
+
+        Works in download_dir first so partial writes never hit a slow mounted bucket.
+        Falls back to keeping the uploaded audio file as-is if FFmpeg is unavailable.
+        """
+        ext = os.path.splitext(original_filename or "")[1].lower() or ".m4a"
+        base_name = f"upload_{upload_id}_{safe_title or 'lesson'}"
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            dest = os.path.join(self.audio_dir, f"{base_name}{ext}")
+            shutil.move(source_path, dest)
+            return dest
+
+        partial_m4a = os.path.join(self.download_dir, f"{base_name}_norm.m4a")
+        try:
+            converted = False
+            # Fast remux without re-encoding when input is already M4A/MP4/AAC.
+            if ext in (".m4a", ".mp4", ".aac"):
+                res = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-v", "error",
+                        "-i", source_path, "-vn",
+                        "-c:a", "copy", "-movflags", "+faststart",
+                        partial_m4a,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
+                converted = res.returncode == 0 and os.path.isfile(partial_m4a) and os.path.getsize(partial_m4a) > 0
+
+            if not converted:
+                res = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-v", "error",
+                        "-i", source_path, "-vn",
+                        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+                        partial_m4a,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=600,
+                )
+                if res.returncode != 0 or not os.path.isfile(partial_m4a) or os.path.getsize(partial_m4a) == 0:
+                    raise AudioDownloadError(
+                        f"Could not process the uploaded audio file: {(res.stderr or '').strip()[-300:]}"
+                    )
+
+            dest = os.path.join(self.audio_dir, f"{base_name}.m4a")
+            if os.path.exists(dest):
+                os.remove(dest)
+            shutil.move(partial_m4a, dest)
+            return dest
+        finally:
+            if os.path.isfile(partial_m4a):
+                try:
+                    os.remove(partial_m4a)
+                except OSError:
+                    pass
+
+    def process_uploaded_lesson(
+        self,
+        audio_source_path: str,
+        original_filename: str,
+        subtitle_text: str,
+        title: str,
+        db: Session,
+        user_id: int,
+        duration: Optional[float] = None,
+    ) -> Dict:
+        """Store an uploaded audio file and its subtitles as a dictation lesson."""
+        if count_audio_lessons(db, user_id) >= MAX_AUDIO_LESSONS_PER_USER:
+            raise ValueError(
+                f"You can keep up to {MAX_AUDIO_LESSONS_PER_USER} lessons with audio. "
+                "Delete one to import another."
+            )
+
+        clean_title = (title or "").strip()
+        if not clean_title:
+            clean_title = os.path.splitext(os.path.basename(original_filename or ""))[0].strip() or "Uploaded Lesson"
+
+        if not subtitle_text or not subtitle_text.strip():
+            raise ValueError("Subtitles are required. Please include a .srt, .vtt, or .json3 subtitle file.")
+
+        segments = self.parse_subtitles(subtitle_text)
+        if not segments:
+            raise ValueError("Could not parse subtitles. Please upload a valid .srt, .vtt, or .json3 file.")
+
+        sentences = self.segment_into_sentences(segments)
+        if not sentences:
+            raise ValueError("Could not segment subtitles into sentences.")
+
+        upload_id = uuid.uuid4().hex[:12]
+        safe_title = self._safe_title(clean_title)
+        audio_file_path = self._normalize_uploaded_audio(
+            audio_source_path, original_filename, upload_id, safe_title
+        )
+
+        final_duration = duration if (duration is not None and duration > 0) else self._probe_audio_duration(audio_file_path)
+        if not final_duration or final_duration <= 0:
+            final_duration = float(sentences[-1]['end_time']) if sentences else 0.0
+
+        video = Video(
+            user_id=user_id,
+            youtube_url=f"upload://{upload_id}",
+            title=clean_title[:200],
+            duration=float(final_duration),
+            audio_file_path=audio_file_path,
+        )
+        try:
+            db.add(video)
+            db.flush()
+
+            for sentence_data in sentences:
+                db.add(
+                    Sentence(
+                        video_id=video.id,
+                        sentence_text=sentence_data['sentence_text'],
+                        start_time=sentence_data['start_time'],
+                        end_time=sentence_data['end_time'],
+                        sentence_index=sentence_data['sentence_index'],
+                    )
+                )
+
+            db.commit()
+        except Exception:
+            db.rollback()
+            if audio_file_path and os.path.isfile(audio_file_path):
+                try:
+                    os.remove(audio_file_path)
+                except OSError:
+                    pass
+            raise
+
+        return {
+            'video_id': video.id,
+            'title': video.title,
+            'duration': video.duration,
+            'sentence_count': len(sentences),
+            'message': 'Lesson uploaded successfully',
         }
