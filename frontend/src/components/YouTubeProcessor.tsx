@@ -57,7 +57,10 @@ export default function YouTubeProcessor() {
       // Refresh videos list
       fetchVideos()
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to process video. Make sure the video has subtitles available.')
+      setError(
+        err.response?.data?.detail ||
+          'Failed to import from YouTube. Please download the video/audio and subtitles locally and use Upload File instead.'
+      )
       console.error('Error processing video:', err)
     } finally {
       setProcessing(false)

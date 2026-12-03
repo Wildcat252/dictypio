@@ -108,7 +108,10 @@ async def process_youtube_video(
     except Exception as e:
         if is_youtube_block_error(str(e)):
             raise HTTPException(status_code=503, detail=YOUTUBE_BLOCKED_MESSAGE)
-        raise HTTPException(status_code=500, detail=f"Failed to process video: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to import from YouTube ({str(e)}). Please download the video/audio and subtitles locally and use Upload File instead.",
+        )
 
 
 # What yt-dlp says when YouTube refuses a request outright, as it does for the
@@ -118,11 +121,12 @@ _YOUTUBE_BLOCK_MARKERS = (
     "sign in to confirm you",
     "confirm you're not a bot",
     "http error 429",
+    "requested format is not available",
 )
 
 YOUTUBE_BLOCKED_MESSAGE = (
-    "YouTube is blocking this server, so videos can't be imported here. "
-    "Use Custom Text (TTS) instead, or import the video in the desktop app."
+    "YouTube import failed on this server. "
+    "Please download the video/audio and subtitles locally and use Upload File instead."
 )
 
 

@@ -192,12 +192,19 @@ export function useLessonData() {
         await revalidateSelectedLesson()
       }
     } catch (err: unknown) {
-      const message = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? null
+      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? null
+      const fallback = payload.url
+        ? 'YouTube import failed. Please download the video/audio and subtitles locally and use Upload File instead.'
+        : 'Import failed. Please try again.'
+      const message =
+        detail && payload.url && !detail.toLowerCase().includes('upload file')
+          ? `${detail} You can also use Upload File instead.`
+          : detail
       pushNotification(
         'error',
         message || (axios.isAxiosError(err) && !err.response
           ? "Can't reach the server. The import may still finish; check the playlist in a minute."
-          : 'Import failed. Please try again.')
+          : fallback)
       )
     } finally {
       setIsImportInProgress(false)
