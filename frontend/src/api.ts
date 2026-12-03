@@ -76,6 +76,11 @@ export const AUTH_LOGOUT_EVENT = 'auth:logout'
 api.interceptors.request.use((config) => {
   const token = getAuthToken()
   if (token) config.headers.Authorization = `Bearer ${token}`
+  // The instance defaults to application/json; let the browser set the
+  // multipart boundary whenever a FormData body is sent.
+  if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+    delete config.headers['Content-Type']
+  }
   return config
 })
 
