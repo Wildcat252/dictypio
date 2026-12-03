@@ -149,12 +149,20 @@ export function useLessonData() {
   }
 
 
-  const runImportInBackground = async (payload: { playlistId: number; url?: string; title?: string; text?: string }) => {
+  const runImportInBackground = async (payload: {
+    playlistId: number
+    url?: string
+    title?: string
+    text?: string
+    uploadedVideoId?: number
+  }) => {
     setIsImportInProgress(true)
     try {
       let videoId: number
       let message: string | undefined
-      if (payload.url) {
+      if (payload.uploadedVideoId) {
+        videoId = payload.uploadedVideoId
+      } else if (payload.url) {
         const processResponse = await api.post('/api/youtube/process', {
           url: payload.url
         })

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request, File, Form, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, HttpUrl, field_validator
@@ -11,6 +11,7 @@ from services.youtube_processor import YouTubeProcessor
 from services.qdrant_client import delete_sentence_vectors_for_video, ingest_sentences_for_video
 import re
 import os
+import tempfile
 
 router = APIRouter()
 
@@ -128,6 +129,11 @@ YOUTUBE_BLOCKED_MESSAGE = (
 AUDIO_MISSING_MESSAGE = (
     "The audio of this lesson is no longer on the server. "
     "Import the same YouTube link again to restore it; your progress is kept."
+)
+
+UPLOAD_AUDIO_MISSING_MESSAGE = (
+    "The audio of this uploaded lesson is no longer on the server. "
+    "Upload the file again to create a fresh lesson."
 )
 
 
@@ -321,7 +327,12 @@ def get_video_audio(
             # The file is gone (it lived on a disk that was wiped). Stop counting
             # the lesson as one with audio; importing its link again restores it.
             forget_missing_audio(db, video.audio_file_path, _get_youtube_processor().audio_dir)
-        raise HTTPException(status_code=404, detail=AUDIO_MISSING_MESSAGE)
+        detail = (
+            UPLOAD_AUDIO_MISSING_MESSAGE
+            if (video.youtube_url or "").startswith("upload://")
+            else AUDIO_MISSING_MESSAGE
+        )
+        raise HTTPException(status_code=404, detail=detail)
 
     # Lessons from before the M4A switch get their MP3 converted the first time
     # they are opened (this endpoint is sync, so FastAPI runs it off the event loop).
@@ -526,3 +537,205 @@ async def process_custom_text(
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to process custom text: {str(e)}")
+
+
+ALLOWED_UPLOAD_AUDIO_EXTS = {'.m4a', '.mp3', '.webm', '.opus', '.ogg', '.wav', '.aac', '.mp4'}
+MAX_UPLOAD_AUDIO_BYTES = 100 * 1024 * 1024  # 100 MiB (plenty for 2h+ audio)
+MAX_UPLOAD_SUBTITLE_BYTES = 10 * 1024 * 1024  # 10 MiB
+_UPLOAD_ID_RE = re.compile(r'^[a-fA-F0-9-]{8,64}$')
+
+
+def _validate_upload_audio_filename(filename: Optional[str]) -> str:
+    name = os.path.basename((filename or "").strip()) or "audio.m4a"
+    ext = os.path.splitext(name)[1].lower()
+    if ext not in ALLOWED_UPLOAD_AUDIO_EXTS:
+        raise ValueError(
+            f"Unsupported audio format '{ext or 'unknown'}'. "
+            "Supported formats: .m4a, .mp3, .webm, .opus, .ogg, .wav, .aac."
+        )
+    return name
+
+
+async def _read_subtitle_upload(subtitles: UploadFile) -> str:
+    raw = await subtitles.read(MAX_UPLOAD_SUBTITLE_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_SUBTITLE_BYTES:
+        raise ValueError("Subtitle file is too large (max 10 MB).")
+    if not raw.strip():
+        raise ValueError("Subtitle file is empty.")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+async def _write_upload_to_temp(upload: UploadFile, directory: str, suffix: str) -> str:
+    fd, temp_path = tempfile.mkstemp(prefix="upload-", suffix=suffix, dir=directory)
+    total = 0
+    try:
+        with os.fdopen(fd, "wb") as out:
+            while True:
+                chunk = await upload.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD_AUDIO_BYTES:
+                    raise ValueError("Audio file is too large (max 100 MB).")
+                out.write(chunk)
+        if total == 0:
+            raise ValueError("Audio file is empty.")
+        return temp_path
+    except Exception:
+        if os.path.isfile(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+        raise
+
+
+def _chunk_part_path(processor: YouTubeProcessor, user_id: int, upload_id: str) -> str:
+    if not _UPLOAD_ID_RE.match(upload_id or ""):
+        raise ValueError("Invalid upload ID.")
+    return os.path.join(processor.download_dir, f"upload_{user_id}_{upload_id}.part")
+
+
+@router.post("/youtube/upload", response_model=ProcessVideoResponse)
+async def upload_lesson(
+    background_tasks: BackgroundTasks,
+    audio: UploadFile = File(...),
+    subtitles: UploadFile = File(...),
+    title: str = Form(""),
+    duration: Optional[float] = Form(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Upload a locally extracted audio file + subtitle file as a dictation lesson."""
+    processor = _get_youtube_processor()
+    temp_audio_path: Optional[str] = None
+    try:
+        filename = _validate_upload_audio_filename(audio.filename)
+        if len(title.strip()) > MAX_CUSTOM_TITLE_CHARS:
+            raise ValueError(f"Title is longer than {MAX_CUSTOM_TITLE_CHARS} characters")
+        subtitle_text = await _read_subtitle_upload(subtitles)
+        ext = os.path.splitext(filename)[1].lower()
+        temp_audio_path = await _write_upload_to_temp(audio, processor.download_dir, ext)
+
+        result = await run_in_threadpool(
+            processor.process_uploaded_lesson,
+            temp_audio_path,
+            filename,
+            subtitle_text,
+            title,
+            db,
+            current_user.id,
+            duration,
+        )
+
+        video_id = result.get("video_id")
+        if isinstance(video_id, int):
+            background_tasks.add_task(
+                ingest_sentences_for_video,
+                video_id=video_id,
+                user_id=current_user.id,
+            )
+        return ProcessVideoResponse(**result)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to upload lesson: {str(e)}")
+    finally:
+        if temp_audio_path and os.path.isfile(temp_audio_path):
+            try:
+                os.remove(temp_audio_path)
+            except OSError:
+                pass
+
+
+@router.post("/youtube/upload/chunk")
+async def upload_lesson_chunk(
+    upload_id: str = Form(...),
+    chunk_index: int = Form(...),
+    chunk: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+):
+    """Receive one chunk of a large audio file (keeps every request below Cloud Run's 32 MiB limit)."""
+    processor = _get_youtube_processor()
+    try:
+        if chunk_index < 0:
+            raise ValueError("Invalid chunk index.")
+        part_path = _chunk_part_path(processor, current_user.id, upload_id)
+        data = await chunk.read(MAX_UPLOAD_AUDIO_BYTES + 1)
+        if not data:
+            raise ValueError("Chunk is empty.")
+
+        mode = "wb" if chunk_index == 0 else "ab"
+        existing_size = 0 if chunk_index == 0 else (os.path.getsize(part_path) if os.path.isfile(part_path) else 0)
+        if existing_size + len(data) > MAX_UPLOAD_AUDIO_BYTES:
+            if os.path.isfile(part_path):
+                try:
+                    os.remove(part_path)
+                except OSError:
+                    pass
+            raise ValueError("Audio file is too large (max 100 MB).")
+
+        with open(part_path, mode) as f:
+            f.write(data)
+        return {"ok": True, "chunk_index": chunk_index, "received_bytes": existing_size + len(data)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to save audio chunk: {str(e)}")
+
+
+@router.post("/youtube/upload/complete", response_model=ProcessVideoResponse)
+async def complete_chunked_upload(
+    background_tasks: BackgroundTasks,
+    upload_id: str = Form(...),
+    filename: str = Form("audio.m4a"),
+    title: str = Form(""),
+    subtitles: UploadFile = File(...),
+    duration: Optional[float] = Form(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Assemble and process a chunked audio upload with its subtitle file."""
+    processor = _get_youtube_processor()
+    part_path: Optional[str] = None
+    try:
+        safe_filename = _validate_upload_audio_filename(filename)
+        if len(title.strip()) > MAX_CUSTOM_TITLE_CHARS:
+            raise ValueError(f"Title is longer than {MAX_CUSTOM_TITLE_CHARS} characters")
+        part_path = _chunk_part_path(processor, current_user.id, upload_id)
+        if not os.path.isfile(part_path) or os.path.getsize(part_path) == 0:
+            raise ValueError("Uploaded audio chunks not found. Please try uploading again.")
+        subtitle_text = await _read_subtitle_upload(subtitles)
+
+        result = await run_in_threadpool(
+            processor.process_uploaded_lesson,
+            part_path,
+            safe_filename,
+            subtitle_text,
+            title,
+            db,
+            current_user.id,
+            duration,
+        )
+
+        video_id = result.get("video_id")
+        if isinstance(video_id, int):
+            background_tasks.add_task(
+                ingest_sentences_for_video,
+                video_id=video_id,
+                user_id=current_user.id,
+            )
+        return ProcessVideoResponse(**result)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to complete upload: {str(e)}")
+    finally:
+        if part_path and os.path.isfile(part_path):
+            try:
+                os.remove(part_path)
+            except OSError:
+                pass
