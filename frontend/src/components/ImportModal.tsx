@@ -30,7 +30,7 @@ interface ImportModalProps {
 }
 
 export default function ImportModal({ isOpen, onClose, onImport, defaultPlaylistId }: ImportModalProps) {
-  const [importType, setImportType] = useState<'youtube' | 'upload' | 'text'>('youtube')
+  const [importType, setImportType] = useState<'upload' | 'text' | 'youtube'>('upload')
   const [youtubeUrl, setYoutubeUrl] = useState('')
   const [textTitle, setTextTitle] = useState('')
   const [textContent, setTextContent] = useState('')
@@ -63,7 +63,7 @@ export default function ImportModal({ isOpen, onClose, onImport, defaultPlaylist
       setIsUploading(false)
       setUploadStage('')
       setUploadPercent(undefined)
-      setImportType('youtube')
+      setImportType('upload')
       setSelectedPlaylistId(defaultPlaylistId || null)
       setNewPlaylistName('')
       setError(null)
@@ -260,21 +260,6 @@ export default function ImportModal({ isOpen, onClose, onImport, defaultPlaylist
                 type="button"
                 disabled={isUploading}
                 className={`flex-1 pb-2.5 text-center font-semibold text-sm transition-all ${
-                  importType === 'youtube'
-                    ? 'border-b-2 border-cyan-400 text-cyan-300 drop-shadow-[0_0_8px_rgb(var(--cyan-400)/calc(0.5*var(--glow-alpha)))]'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-                onClick={() => {
-                  setImportType('youtube')
-                  setError(null)
-                }}
-              >
-                YouTube
-              </button>
-              <button
-                type="button"
-                disabled={isUploading}
-                className={`flex-1 pb-2.5 text-center font-semibold text-sm transition-all ${
                   importType === 'upload'
                     ? 'border-b-2 border-cyan-400 text-cyan-300 drop-shadow-[0_0_8px_rgb(var(--cyan-400)/calc(0.5*var(--glow-alpha)))]'
                     : 'text-slate-400 hover:text-slate-200'
@@ -300,6 +285,21 @@ export default function ImportModal({ isOpen, onClose, onImport, defaultPlaylist
                 }}
               >
                 Custom Text
+              </button>
+              <button
+                type="button"
+                disabled={isUploading}
+                className={`flex-1 pb-2.5 text-center font-semibold text-sm transition-all ${
+                  importType === 'youtube'
+                    ? 'border-b-2 border-cyan-400 text-cyan-300 drop-shadow-[0_0_8px_rgb(var(--cyan-400)/calc(0.5*var(--glow-alpha)))]'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+                onClick={() => {
+                  setImportType('youtube')
+                  setError(null)
+                }}
+              >
+                YouTube
               </button>
             </div>
 
@@ -370,7 +370,7 @@ export default function ImportModal({ isOpen, onClose, onImport, defaultPlaylist
                     Drop video/audio & subtitle files here
                   </p>
                   <p className="text-xs text-slate-400 mt-1">
-                    Video is stripped to audio-only in your browser — never stored on the server.
+                    Make sure the subtitle timestamps match the audio.
                   </p>
                 </div>
 
