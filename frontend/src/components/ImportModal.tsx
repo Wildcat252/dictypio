@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { api } from '../api'
+import { api, apiErrorMessage } from '../api'
 import {
   classifyDroppedFiles,
   extractAudioAndSubtitles,
@@ -42,6 +42,8 @@ export default function ImportModal({ isOpen, onClose, onImport, defaultPlaylist
   const [uploadStage, setUploadStage] = useState('')
   const [uploadPercent, setUploadPercent] = useState<number | undefined>(undefined)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const progressBannerRef = useRef<HTMLDivElement | null>(null)
+  const errorBannerRef = useRef<HTMLDivElement | null>(null)
   const [playlists, setPlaylists] = useState<Playlist[]>([])
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null)
   const [newPlaylistName, setNewPlaylistName] = useState('')
@@ -67,6 +69,19 @@ export default function ImportModal({ isOpen, onClose, onImport, defaultPlaylist
       setError(null)
     }
   }, [isOpen, defaultPlaylistId])
+
+  // Keep progress/error feedback visible inside the scrollable modal card.
+  useEffect(() => {
+    if (isUploading) {
+      progressBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [isUploading])
+
+  useEffect(() => {
+    if (error) {
+      errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [error])
 
   const fetchPlaylists = async () => {
     try {
@@ -98,8 +113,7 @@ export default function ImportModal({ isOpen, onClose, onImport, defaultPlaylist
       setNewPlaylistName('')
       setIsCreatingPlaylist(false)
     } catch (err: unknown) {
-      const message = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? null
-      setError(message || 'Failed to create playlist')
+      setError(apiErrorMessage(err, 'Failed to create playlist'))
       setIsCreatingPlaylist(false)
     }
   }
@@ -206,8 +220,10 @@ export default function ImportModal({ isOpen, onClose, onImport, defaultPlaylist
       onImport({ playlistId: selectedPlaylistId, uploadedVideoId: result.video_id })
       onClose()
     } catch (err: unknown) {
-      const apiDetail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-      const msg = apiDetail || (err instanceof Error ? err.message : 'Failed to process uploaded file')
+      const msg =
+        err instanceof Error && !(err as { response?: unknown }).response
+          ? err.message
+          : apiErrorMessage(err, 'Failed to process uploaded file')
       setError(msg)
       setIsUploading(false)
     }
@@ -430,24 +446,6 @@ export default function ImportModal({ isOpen, onClose, onImport, defaultPlaylist
                     className="w-full px-4 py-2.5 bg-abyss-800/90 border-2 border-cyan-500/30 text-slate-100 placeholder:text-slate-500 rounded-xl focus:outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/40 transition-all disabled:opacity-60"
                   />
                 </div>
-
-                {/* Progress Bar */}
-                {isUploading && (
-                  <div className="rounded-xl bg-cyan-950/50 border border-cyan-500/30 p-3">
-                    <div className="flex items-center justify-between text-xs text-cyan-200 mb-1.5">
-                      <span>{uploadStage || 'Processing...'}</span>
-                      {typeof uploadPercent === 'number' && (
-                        <span className="font-mono">{uploadPercent}%</span>
-                      )}
-                    </div>
-                    <div className="w-full h-2 bg-abyss-800 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-gradient-to-r from-cyan-400 to-teal-400 transition-all duration-200"
-                        style={{ width: `${typeof uploadPercent === 'number' ? Math.max(5, uploadPercent) : 30}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
               </div>
             ) : (
               <>
@@ -544,9 +542,26 @@ export default function ImportModal({ isOpen, onClose, onImport, defaultPlaylist
               </div>
             </div>
 
+            {isUploading && (
+              <div ref={progressBannerRef} className="mb-4 rounded-xl bg-cyan-950/50 border border-cyan-500/30 p-3">
+                <div className="flex items-center justify-between text-xs text-cyan-200 mb-1.5">
+                  <span>{uploadStage || 'Processing...'}</span>
+                  {typeof uploadPercent === 'number' && (
+                    <span className="font-mono">{uploadPercent}%</span>
+                  )}
+                </div>
+                <div className="w-full h-2 bg-abyss-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-cyan-400 to-teal-400 transition-all duration-200"
+                    style={{ width: `${typeof uploadPercent === 'number' ? Math.max(5, uploadPercent) : 30}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             {error && (
-              <div className="mb-4 bg-rose-950/70 border border-rose-500/40 rounded-xl p-3.5">
-                <p className="text-sm text-rose-300">{error}</p>
+              <div ref={errorBannerRef} className="mb-4 bg-rose-950/70 border border-rose-500/40 rounded-xl p-3.5">
+                <p className="text-sm text-rose-300">{String(error)}</p>
               </div>
             )}
 
