@@ -228,7 +228,6 @@ class YouTubeProcessor(SubtitleParserMixin, SentenceSegmenterMixin):
 
         opts_m4a = {
             'quiet': True,
-            'no_warnings': True,
             'noplaylist': True,
             **yt_dlp_common_options(cookie_file),
             'format': self._AUDIO_FORMAT,
@@ -264,7 +263,6 @@ class YouTubeProcessor(SubtitleParserMixin, SentenceSegmenterMixin):
         self._cleanup_temp_audio(video_id)
         opts_native = {
             'quiet': True,
-            'no_warnings': True,
             'noplaylist': True,
             **yt_dlp_common_options(cookie_file),
             'format': 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/ba/b',
@@ -455,8 +453,8 @@ class YouTubeProcessor(SubtitleParserMixin, SentenceSegmenterMixin):
         """
         opts = {
             'quiet': True,
-            'no_warnings': True,
             'noplaylist': True,
+            'format': self._AUDIO_FORMAT,
             **yt_dlp_common_options(),
         }
         with yt_dlp.YoutubeDL(opts) as ydl:
@@ -471,8 +469,8 @@ class YouTubeProcessor(SubtitleParserMixin, SentenceSegmenterMixin):
         # First, get video info without downloading
         ydl_opts_info = {
             'quiet': True,
-            'no_warnings': True,
             'noplaylist': True,
+            'format': self._AUDIO_FORMAT,
             **yt_dlp_common_options(),
         }
 
